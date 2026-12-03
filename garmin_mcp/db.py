@@ -4002,6 +4002,24 @@ def upsert_device(conn, record):
     )
 
 
+def retire_missing_gear(conn, records):
+    """Mark stored gear that is missing from a fresh gear list as RETIRED.
+
+    gear/v2/list returns active gear only: a pair retired in Garmin Connect
+    just drops out of it, so its last stored row would say ACTIVE forever.
+    Rows are kept (with their usage) rather than deleted. Does nothing when
+    the list holds no gear ids, so an odd response can't retire everything.
+    """
+    seen = {str(r.get("uuid") or r.get("gearPk")) for r in records if r.get("uuid") or r.get("gearPk")}
+    if not seen:
+        return
+    marks = ",".join("?" * len(seen))
+    conn.execute(
+        f"UPDATE gear SET status = 'RETIRED' WHERE gear_id NOT IN ({marks}) AND UPPER(COALESCE(status, '')) != 'RETIRED'",
+        tuple(seen),
+    )
+
+
 def upsert_gear(conn, record):
     g_id = record.get("uuid") or record.get("gearPk")
     if not g_id:
@@ -4558,6 +4576,8 @@ def save_to_db(conn: sqlite3.Connection, endpoint_name: str, data, cal_date: str
             for rec in records:
                 upsert_gear(conn, rec)
                 count += 1
+            if name == "gear_list":
+                retire_missing_gear(conn, records)
 
         elif name == "goals" or name == "user_goals":
             for rec in records:
