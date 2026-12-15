@@ -153,7 +153,13 @@ def incremental_sync(
     # Re-fetch details for recently-started activities so edits made after the
     # first sync (e.g. self-evaluation feel/RPE, only present in the details
     # payload) are picked up. #85 finding 4.
-    from garmin_mcp.db import DEFAULT_REFETCH_RECENT_DAYS, recent_activity_ids, widen_start_for_refetch
+    from garmin_mcp.db import (
+        DEFAULT_REFETCH_RECENT_DAYS,
+        advance_sync_cursors,
+        recent_activity_ids,
+        widen_start_for_data_type_cursors,
+        widen_start_for_refetch,
+    )
 
     if refetch_recent_days is None:
         refetch_recent_days = DEFAULT_REFETCH_RECENT_DAYS
@@ -163,6 +169,10 @@ def incremental_sync(
     # missed. An explicit start_date is respected as-is.
     if start_date is None:
         effective_start = widen_start_for_refetch(effective_start, today, refetch_recent_days)
+        # Different data types become final on Garmin's side at different
+        # speeds (sleep score, weight entered retroactively, etc.) — widen
+        # further to whichever type's own cursor+overlap reaches furthest back.
+        effective_start = widen_start_for_data_type_cursors(conn, effective_start, today, MAX_CATCH_UP_DAYS)
 
     # Build set of already-fetched activity IDs so fetch_all() skips them
     existing = conn.execute("SELECT DISTINCT activity_id FROM activity_splits").fetchall()
@@ -217,13 +227,16 @@ def incremental_sync(
     finally:
         client.close()
 
-    # Log the sync
+    # Log the sync and move each data type's cursor forward to today — the
+    # fetch above covered every data type through this date, regardless of how
+    # far back effective_start reached.
     sync_ts = datetime.now(timezone.utc).isoformat()
     total = sum(counts.values())
     conn.execute(
         "INSERT INTO sync_log (sync_date, sync_type, records_upserted, status) VALUES (?, ?, ?, ?)",
         (sync_ts, "backfill" if is_backfill else "incremental_sync", total, "ok"),
     )
+    advance_sync_cursors(conn, today)
     conn.commit()
     conn.close()
 

@@ -102,6 +102,84 @@ def widen_start_for_refetch(start: str, today: str, days: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Per-data-type sync cursors
+# ---------------------------------------------------------------------------
+
+# Sync lag varies a lot by data type: Garmin finalizes some metrics (sleep
+# score, body battery epochs) a day or more after the calendar date closes,
+# and people log weight retroactively. A single "since last sync" cursor
+# misses those late arrivals once they fall outside its catch-up window, so
+# each data type gets its own cursor plus a safety-overlap tuned to how late
+# that type typically shows up — see widen_start_for_data_type_cursors().
+SYNC_DATA_TYPES = ("activities", "sleep", "steps", "weight", "health")
+
+# Days to re-fetch *before* each type's cursor, to catch corrections Garmin
+# posts after the calendar date closes.
+SYNC_OVERLAP_DAYS = {
+    "activities": 2,
+    "sleep": 3,
+    "steps": 1,
+    "weight": 7,
+    "health": 2,
+}
+
+
+def get_sync_cursors(conn: sqlite3.Connection) -> dict:
+    """Last-synced date (YYYY-MM-DD) per data type, or None if never synced."""
+    rows = conn.execute("SELECT data_type, last_synced_date FROM sync_cursors").fetchall()
+    cursors = {r[0]: r[1] for r in rows}
+    return {dt: cursors.get(dt) for dt in SYNC_DATA_TYPES}
+
+
+def advance_sync_cursors(conn: sqlite3.Connection, through_date: str, data_types: Optional[tuple] = None) -> None:
+    """Move each data type's cursor forward to ``through_date`` — never
+    backward, so an explicit, earlier backfill run can't regress a cursor past
+    data that's already confirmed synced."""
+    for dt in data_types or SYNC_DATA_TYPES:
+        conn.execute(
+            "INSERT INTO sync_cursors (data_type, last_synced_date, updated_at) "
+            "VALUES (?, ?, datetime('now')) "
+            "ON CONFLICT(data_type) DO UPDATE SET "
+            "last_synced_date = MAX(last_synced_date, excluded.last_synced_date), "
+            "updated_at = excluded.updated_at",
+            (dt, through_date),
+        )
+
+
+def widen_start_for_data_type_cursors(
+    conn: sqlite3.Connection, start: str, today: str, max_catch_up_days: int = 30
+) -> str:
+    """Widen an auto-computed fetch start to cover whichever data type's own
+    cursor plus safety-overlap reaches furthest back, clamped to
+    ``today - max_catch_up_days`` (the same outer bound as the global catch-up
+    window). A data type with no cursor yet (fresh database, or upgrading from
+    before per-type cursors existed) doesn't widen the window on its own — it
+    defers to ``start`` until its first successful sync records a cursor.
+    """
+    from datetime import date, timedelta
+
+    try:
+        today_d = date.fromisoformat(today)
+    except (TypeError, ValueError):
+        return start
+    floor = today_d - timedelta(days=max_catch_up_days)
+
+    widened = start
+    for data_type, last in get_sync_cursors(conn).items():
+        if not last:
+            continue
+        overlap = SYNC_OVERLAP_DAYS.get(data_type, 2)
+        try:
+            candidate = date.fromisoformat(last) - timedelta(days=overlap)
+        except (TypeError, ValueError):
+            continue
+        candidate_s = max(candidate, floor).isoformat()
+        if widened is None or candidate_s < widened:
+            widened = candidate_s
+    return widened
+
+
+# ---------------------------------------------------------------------------
 # Schema — 35 tables
 # ---------------------------------------------------------------------------
 
@@ -830,6 +908,17 @@ CREATE TABLE IF NOT EXISTS fit_files (
     status              TEXT,
     point_count         INTEGER,
     parsed_at           TEXT DEFAULT (datetime('now'))
+);
+
+-- Per-data-type sync cursor: how far each data type (activities, sleep, steps,
+-- weight, health) is confirmed synced through. Garmin finalizes some metrics
+-- (sleep score, body battery) a day or more after the calendar date, and users
+-- log weight retroactively, so a single global cursor isn't safe for all of
+-- them — see widen_start_for_data_type_cursors().
+CREATE TABLE IF NOT EXISTS sync_cursors (
+    data_type           TEXT PRIMARY KEY,
+    last_synced_date    TEXT,
+    updated_at          TEXT DEFAULT (datetime('now'))
 );
 
 -- =========================================================================

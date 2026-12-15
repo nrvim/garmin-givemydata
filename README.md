@@ -267,6 +267,13 @@ garmin-givemydata --rebuild-trackpoints        # full rebuild: reparse all downl
 garmin-givemydata --status                     # check database contents
 ```
 
+Incremental syncs fetch "since the last sync" **per data type**, not with one global cutoff:
+activities, sleep, steps, weight and the other health metrics each keep their own
+last-synced-date cursor (`sync_cursors` table) plus a safety-overlap sized to how late that
+type typically becomes final on Garmin's side (sleep score and body battery can be revised a
+few days later; weight is often logged retroactively) — so a sync never has to reprocess or
+overwrite older data to stay current. Cursors only move forward.
+
 ### FIT file download only
 
 ```bash
@@ -301,6 +308,23 @@ garmin-givemydata --export-laps ./laps         # per-activity lap/split CSV
 | **Lap CSV** | Per-activity splits | `--export-laps ./dir` |
 
 </details>
+
+### Training & health report
+
+Generates a self-contained HTML report from your local `garmin.db` — no Garmin login needed, nothing leaves your machine:
+
+```bash
+garmin-report                       # writes report.html next to garmin.db
+garmin-report --out ~/Desktop/report.html
+garmin-report --weak-feel-threshold 50   # include "Normal"-feel workouts too
+```
+
+The report covers weekly training volume/load/pace, sleep and recovery trends (sleep score,
+resting HR, HRV, Body Battery, stress), and a table of workouts you rated "weak" in Garmin
+Connect with a likely cause — poor sleep vs. accumulated stress/training load — inferred from
+that morning's Training Readiness factor breakdown. Re-run any time to refresh it with newly
+synced data. The query/aggregation logic lives in `garmin_analysis/` and is reusable from a
+notebook or script, not just the CLI.
 
 ### Browser engine
 
@@ -386,6 +410,10 @@ garmin-givemydata/
 │   ├── export.py               #   CSV, JSON, GPX, TCX export
 │   ├── import_json.py          #   JSON → SQLite bulk import
 │   └── sync.py                 #   Incremental sync engine
+├── garmin_analysis/             # Training/health report generator (reads garmin.db)
+│   ├── data.py                  #   Queries + weekly aggregation + weak-workout analysis
+│   ├── charts.py                #   Inline-SVG line charts (no JS dependency)
+│   └── report.py                #   HTML report assembly + `garmin-report` CLI
 ├── run_mcp.py                  # MCP server entry point
 ├── garmin.db                   # Your health data (SQLite, gitignored)
 ├── fit/                        # Your activity files (FIT/ZIP, gitignored)

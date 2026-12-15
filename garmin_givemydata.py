@@ -29,11 +29,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 from garmin_client import GarminClient
 from garmin_mcp.db import (
     DEFAULT_REFETCH_RECENT_DAYS,
+    advance_sync_cursors,
     get_connection,
     init_db,
     recent_activity_ids,
     record_fit_parse,
     save_to_db,
+    widen_start_for_data_type_cursors,
     widen_start_for_refetch,
 )
 from garmin_mcp.db import query as db_query
@@ -750,6 +752,15 @@ examples:
         # in the fetched list and their details refresh (#85 finding 4). Only the
         # auto incremental path is widened; explicit --days/--since are respected.
         start = widen_start_for_refetch(start, today.isoformat(), args.refetch_recent_days)
+        # Different data types become final at different speeds (sleep score,
+        # retroactive weight entries, etc.) — widen further to whichever type's
+        # own cursor+overlap reaches furthest back.
+        cursor_conn = get_connection()
+        init_db(cursor_conn)
+        try:
+            start = widen_start_for_data_type_cursors(cursor_conn, start, today.isoformat())
+        finally:
+            cursor_conn.close()
         gap_days = (today - date.fromisoformat(start)).days
         print(f"Database has data through {status['last_date']} ({status['rows']} daily records)")
         print(f"Fetching {gap_days + 1} days: {start} to {end}")
@@ -873,6 +884,11 @@ examples:
         print(f"  Total: {total} rows")
 
         _log_sync(conn, "garmin_givemydata", total)
+        # Every data type was fetched through `end` this run (fetch_all always
+        # covers every category for the given range), so every cursor advances —
+        # regardless of whether this was a full/range/incremental run.
+        advance_sync_cursors(conn, end)
+        conn.commit()
 
         # Download FIT files for activities (unless --no-files)
         if not args.no_files and profile in ("all", "activities"):

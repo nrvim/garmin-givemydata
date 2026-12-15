@@ -51,6 +51,7 @@ jobs:
           python -c "from garmin_client import GarminClient; print('garmin_client OK')"
           python -c "from garmin_mcp.db import init_db, get_connection; print('garmin_mcp.db OK')"
           python -c "from garmin_mcp.server import mcp; print('garmin_mcp.server OK')"
+          python -c "from garmin_analysis.report import build_html; print('garmin_analysis OK')"
       - name: Verify DB schema creates all tables
         run: |
           python -c "

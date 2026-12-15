@@ -109,6 +109,58 @@ class TestIncrementalSyncCredentialResolution(unittest.TestCase):
         self.assertEqual(captured.get("session_file"), garmin_givemydata.SESSION_FILE)
 
 
+class TestIncrementalSyncAdvancesCursors(unittest.TestCase):
+    """A successful sync should advance every data type's cursor to the
+    sync's target date, so the next run's window narrows accordingly."""
+
+    def setUp(self):
+        self._original_cwd = os.getcwd()
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+
+    def tearDown(self):
+        Path(self.db_path).unlink(missing_ok=True)
+        try:
+            os.chdir(self._original_cwd)
+        except OSError:
+            pass
+
+    def test_cursors_advance_to_target_date_after_success(self):
+        from garmin_mcp.db import SYNC_DATA_TYPES, get_connection
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            def login(self):
+                return True
+
+            def fetch_all(self, **kwargs):
+                return {}
+
+            def close(self):
+                pass
+
+        def fake_get_connection():
+            return get_connection(self.db_path)
+
+        with (
+            patch("garmin_client.GarminClient", FakeClient),
+            patch("garmin_mcp.sync.get_connection", fake_get_connection),
+            patch.dict(os.environ, {"GARMIN_EMAIL": "x", "GARMIN_PASSWORD": "y"}),
+        ):
+            from garmin_mcp.sync import incremental_sync
+
+            result = incremental_sync(target_date="2026-10-09")
+
+        self.assertEqual(result["status"], "ok")
+        conn = sqlite3.connect(self.db_path)
+        rows = dict(conn.execute("SELECT data_type, last_synced_date FROM sync_cursors").fetchall())
+        conn.close()
+        for data_type in SYNC_DATA_TYPES:
+            self.assertEqual(rows.get(data_type), "2026-10-09")
+
+
 class TestCatchUpStart(unittest.TestCase):
     """The default sync window used to be yesterday..today, so activities
     recorded between the previous sync and yesterday were never fetched by
