@@ -4737,6 +4737,8 @@ def query_readonly(sql: str, params: Any = None, limit: int = 1000) -> list[dict
     which enforces read-only at the engine level — no writes, no
     PRAGMA changes, regardless of the SQL content.  Additionally
     blocks ATTACH/DETACH to prevent filesystem side-effects.
+
+    Returns at most *limit* rows; the caller is responsible for capping it.
     """
     # Block ATTACH/DETACH before opening any connection — these can
     # create zero-byte files on disk even in read-only mode.
@@ -4747,10 +4749,9 @@ def query_readonly(sql: str, params: Any = None, limit: int = 1000) -> list[dict
     ro_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     ro_conn.row_factory = sqlite3.Row
     try:
-        clamped = max(1, min(limit if isinstance(limit, int) else 1000, 10000))
         ro_conn.execute("PRAGMA busy_timeout = 5000")
         cursor = ro_conn.execute(sql, params or [])
-        rows = [dict(row) for row in cursor.fetchmany(clamped)]
+        rows = [dict(row) for row in cursor.fetchmany(limit)]
         return rows
     finally:
         ro_conn.close()
