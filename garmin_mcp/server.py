@@ -200,15 +200,21 @@ def garmin_query(sql: str, limit: int = 1000) -> str:
 
     The database is opened in SQLite read-only mode at the engine level,
     so writes, ATTACH, and schema changes are impossible regardless of
-    the SQL content.  Results are capped at *limit* rows (default 1000).
+    the SQL content.  Results are capped at *limit* rows (default 1000, max
+    10000).  If rows were cut, the reply is
+    {"rows": [...], "truncated": true, "limit": n} instead of a plain array.
     """
+    clamped = max(1, min(limit, 10000))
     try:
-        clamped = max(1, min(limit, 10000))
-        rows = query_readonly(sql, limit=clamped)
-        return json.dumps(rows, separators=(",", ":"), default=str)
+        rows = query_readonly(sql, limit=clamped + 1)
     except Exception as exc:
         log.exception("garmin_query failed")
-        return json.dumps({"error": "Query failed. Check that your SQL is a valid SELECT statement."})
+        # Raise so that the MCP reply is marked as an error (isError).
+        raise ValueError("Query failed. Check that your SQL is a valid SELECT statement.") from exc
+    result = rows
+    if len(rows) > clamped:
+        result = {"rows": rows[:clamped], "truncated": True, "limit": clamped}
+    return json.dumps(result, separators=(",", ":"), default=str)
 
 
 # ---------------------------------------------------------------------------
